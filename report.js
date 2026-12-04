@@ -34,17 +34,19 @@ export async function sendTelegram(text) {
 
 export async function sendStageReport({
   stageName,
-  claimed = false,
+  claimsCount = 0,
   initialBalance = 0,
   reinvested = 0,
+  tradesPlaced = 0,
   finalBalance = 0
 }) {
-  const claimStatus = claimed ? "✅ Claimed" : "ℹ️ No Claim Available";
-  
+  const claimStatus =
+    claimsCount > 0 ? `✅ Claimed (${claimsCount} settlement${claimsCount > 1 ? "s" : ""})` : "ℹ️ No Claim Available";
+
   let message = `🤖 <b>ZenQuant Stage Report: ${stageName}</b>\n\n`;
   message += `🎁 <b>Settlement Status:</b> ${claimStatus}\n`;
   message += `💵 <b>Starting Balance:</b> $${initialBalance.toFixed(2)}\n`;
-  message += `⚡ <b>Amount Reinvested:</b> $${reinvested} USD\n`;
+  message += `⚡ <b>Total Reinvested:</b> $${reinvested} USD (${tradesPlaced} order${tradesPlaced === 1 ? "" : "s"})\n`;
   message += `💰 <b>Remaining Unused:</b> $${finalBalance.toFixed(2)}\n\n`;
   message += `STATUS: <b>SUCCESS ✅</b>`;
 
@@ -52,9 +54,10 @@ export async function sendStageReport({
 }
 
 export async function sendErrorReport(stageName, errorMessage) {
-  const message = `🚨 <b>ZenQuant Error Alert</b>\n\n` +
-                  `📍 <b>Stage:</b> ${stageName}\n` +
-                  `❌ <b>Error:</b> ${errorMessage}`;
+  const message =
+    `🚨 <b>ZenQuant Error Alert</b>\n\n` +
+    `📍 <b>Stage:</b> ${stageName}\n` +
+    `❌ <b>Error:</b> ${errorMessage}`;
 
   return await sendTelegram(message);
 }
