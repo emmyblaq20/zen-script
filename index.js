@@ -1,48 +1,70 @@
-// index.js - Master Execution Orchestrator
+// index.js - Master Execution Orchestrator & External Cron Trigger
 
-import puppeteer from "puppeteer";
-import { loginAndNavigateToTrade } from "./login.js"; 
-import { executePlusTrade } from "./trade/plus.js";
-import { startThreeHoursTask } from "./trade/threeHours.js";
+import http from "http";
+import crypto from "crypto";
+import { runThreeHoursTrade } from "./trade/threeHours.js";
 import { sendErrorReport } from "./report.js";
 
-const STEEL_API_KEY = process.env.STEEL_API_KEY;
-const THREE_HOURS_CYCLE_MS = (3 * 60 + 5) * 60 * 1000; 
+const PORT = process.env.PORT || 3000;
+const CRON_SECRET = process.env.CRON_SECRET;
 
-async function runMasterCycle() {
-  console.log("\n==================================================");
-  console.log(`⏰ [MASTER CYCLE] Starting strategy execution cycle at ${new Date().toLocaleTimeString()}`);
-  console.log("==================================================");
+let isTradeRunning = false;
 
-  let browser = null;
+function isAuthorized(req, parsedUrl) {
+  if (!CRON_SECRET) return true; // Set CRON_SECRET in Render env vars to lock this down
 
-  try {
-    browser = await puppeteer.connect({
-      browserWSEndpoint: `wss://connect.steel.dev?apiKey=${STEEL_API_KEY}`
-    });
+  const authHeader = req.headers["authorization"] || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const queryToken = parsedUrl.searchParams.get("key") || "";
+  const token = bearerToken || queryToken;
 
-    const page = await loginAndNavigateToTrade(browser);
-    await executePlusTrade(page);
+  if (!token) return false;
 
-  } catch (err) {
-    console.error("❌ [MASTER CYCLE ERROR]:", err.message);
-    await sendErrorReport("Master Cycle Initializer", err.message);
-  } finally {
-    if (browser) {
-      await browser.disconnect();
-      console.log("🔒 [MASTER CYCLE] Plus stage browser session disconnected.");
-    }
-  }
-
-  console.log("⏳ [MASTER CYCLE] Scheduling 3Hours Standard task to start in 30 minutes...");
-  startThreeHoursTask(30).catch((err) => {
-    console.error("❌ [3HOURS BACKGROUND TASK ERROR]:", err.message);
-  });
+  const a = Buffer.from(token);
+  const b = Buffer.from(CRON_SECRET);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-runMasterCycle();
+const server = http.createServer((req, res) => {
+  const parsedUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
 
-setInterval(() => {
-  console.log("\n🔄 [MASTER LOOP] 3-Hour cycle interval reached. Initiating fresh cycle...");
-  runMasterCycle();
-}, THREE_HOURS_CYCLE_MS);
+  if (parsedUrl.pathname === "/trigger") {
+    if (!isAuthorized(req, parsedUrl)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+    }
+
+    if (isTradeRunning) {
+      res.writeHead(409, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: "3Hours cycle already running" }));
+    }
+
+    isTradeRunning = true;
+    console.log("\n==================================================");
+    console.log(`⏰ [CRON TRIGGER] Starting 3Hours cycle at ${new Date().toLocaleTimeString()}`);
+    console.log("==================================================");
+
+    // Respond immediately so external cron services (30s timeout) never fail on timeout
+    res.writeHead(202, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, status: "started" }));
+
+    runThreeHoursTrade()
+      .catch(async (err) => {
+        console.error("❌ [MASTER CYCLE ERROR]:", err.message);
+        await sendErrorReport("Master Cycle Trigger", err.message);
+      })
+      .finally(() => {
+        isTradeRunning = false;
+      });
+
+    return;
+  }
+
+  // Health / Keep-Alive route
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("ZenQuant Automation Bot Active\n");
+});
+
+server.listen(PORT, () => {
+  console.log(`🌐 [SERVER] Listening on port ${PORT} (Health: /, Cron: /trigger)`);
+});
